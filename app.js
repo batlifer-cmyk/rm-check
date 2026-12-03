@@ -6,7 +6,10 @@
 'use strict';
 
 var API = 'https://script.google.com/macros/s/AKfycbzTqqanJzTeEzMI506hD90hznJw5h54wjeUgBNzqZODvex7zuoyHcoke5hFgSBgIvaI2A/exec';
-var APP_VERSION = '1.6.1';
+// 회차조회(RM Attendance API)의 스냅샷 갱신 예약 입구. 출결을 저장하면 이쪽에 "조금 뒤
+// 스냅샷을 다시 만들어 달라"고 알려, 위쪽 잔여 회차 카드가 아래 상세보기와 어긋나지 않게 한다.
+var CUTOVER_API = 'https://script.google.com/macros/s/AKfycbyYZJFzIq5pLRnwEthn3oecpRrgr6JxkibZxNmuIZKgv7q0Na6aedVjegg9KUnFqsURiQ/exec';
+var APP_VERSION = '1.6.2';
 
 var STATUS_LABEL = {
   ATTENDED: '출석',
@@ -101,6 +104,22 @@ function apiPost(body) {
     body: JSON.stringify(payload)
   }).then(function (r) { return r.text(); }).then(parseBody);
 }
+// 출결 저장 성공 직후, 회차조회 스냅샷 갱신을 예약한다.
+// · 20초 뒤 1차 갱신, 3분 뒤 2차(보정) 갱신 — 강사 시트가 IMPORTRANGE로 넘어오는 시간을 덮는다.
+// · 응답을 기다리지 않고(mode:'no-cors') 결과도 보지 않는다. 이 요청이 실패해도
+//   출결 저장 자체는 이미 끝났고 화면 흐름에도 영향을 주지 않는다.
+var cutoverPingAt = 0;
+function requestCutoverRefresh() {
+  try {
+    if (Date.now() - cutoverPingAt < 3000) return;   // 연달아 저장할 때 같은 요청을 되풀이하지 않는다
+    cutoverPingAt = Date.now();
+    var url = CUTOVER_API +
+      '?action=schedulecutover&delaySeconds=20&followupSeconds=180&source=rm-check&t=' + Date.now();
+    fetch(url, { method: 'GET', mode: 'no-cors', cache: 'no-store', credentials: 'omit', keepalive: true })
+      .catch(function () {});
+  } catch (e) {}
+}
+
 function parseBody(text) {
   var data;
   try { data = JSON.parse(text); }
@@ -530,6 +549,7 @@ function sendStatus(key, card, req) {
     setOverride(key, { status: req.status, saving: false, rowNumber: savedRow, logId: res.logId || logId, note: req.note, classType: req.classType });
     state.reopened[key] = false;
     markSavedLocally(card, res, req, savedRow, logId);
+    requestCutoverRefresh();   // 회차조회 잔여 회차 스냅샷도 따라오게 한다(실패해도 저장은 그대로)
     state.openMemo[key] = true;
     state.doneOpen = true;   // 저장한 카드의 메모창이 보이도록 '오늘 완료'를 펼친다
     var next = shiftNextSave(key);
@@ -856,6 +876,7 @@ document.addEventListener('click', function (ev) {
         logId: 'm' + Date.now()
       }).then(function (res) {
         toast(STATUS_LABEL[aStatus] + ' 추가됨' + (res && res.rowNumber ? ' · ' + res.rowNumber + '행' : ''));
+        requestCutoverRefresh();
         sync(true);
       }).catch(function (err) {
         toast(err.message || '수업을 추가하지 못했습니다', true);
